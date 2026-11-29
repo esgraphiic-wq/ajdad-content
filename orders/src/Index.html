@@ -171,18 +171,41 @@ function call(fn){var args=[].slice.call(arguments,1);
     .then(function(r){return r.json()})
     .then(function(j){if(j.ok)return j.result;var e=new Error(j.error);if(String(j.error).indexOf('SESSION_EXPIRED')>=0)logout(true);throw e})}
 
+
+/* ---------- Firebase: تحميل فوري + تحديث لحظي ---------- */
+var FBCFG={apiKey:'AIzaSyDpwvQVaY6DuLK1snN1o66CNHtD1w2ZYfY',authDomain:'ajdad-orders.firebaseapp.com',projectId:'ajdad-orders',storageBucket:'ajdad-orders.firebasestorage.app',messagingSenderId:'271813221927',appId:'1:271813221927:web:98301ecd18cf5dedbf7802'};
+var FBV='10.12.2',_fbP=null,_fbUnsub=null;S.live=false;
+function loadJs(u){return new Promise(function(res,rej){var s=document.createElement('script');s.src=u;s.onload=res;s.onerror=rej;document.head.appendChild(s)})}
+function fbInit(){if(_fbP)return _fbP;var b='https://www.gstatic.com/firebasejs/'+FBV+'/';
+  _fbP=loadJs(b+'firebase-app-compat.js').then(function(){return Promise.all([loadJs(b+'firebase-auth-compat.js'),loadJs(b+'firebase-firestore-compat.js')])})
+    .then(function(){if(!firebase.apps.length)firebase.initializeApp(FBCFG);return firebase});return _fbP}
+function fbLogin(em,pw){return fbInit().then(function(fb){var a=fb.auth();
+  return a.signInWithEmailAndPassword(em,pw).catch(function(e){
+    if(/user-not-found|invalid-credential|invalid-login/.test(String(e.code||e.message)))return a.createUserWithEmailAndPassword(em,pw);throw e})
+  }).then(function(c){return call('fbBind',S.token,c.user.uid)})}
+function fbWatch(u){if(!u)return;fbInit().then(function(fb){fb.auth().onAuthStateChanged(function(fu){
+  if(_fbUnsub){_fbUnsub();_fbUnsub=null}
+  if(!fu){S.live=false;return}
+  _fbUnsub=fb.firestore().collection('board').doc(u.role==='مدير'?'manager':'prep').onSnapshot(function(s){
+    if(!s.exists)return;var raw=s.data().json,d=JSON.parse(raw);d.user=u;S.data=d;S.live=true;
+    try{localStorage.setItem('ob_snap',raw)}catch(e){}
+    $('who').textContent=u.name+' · '+u.role;
+    var ae=document.activeElement;if(ae&&ae.tagName==='INPUT'&&$('main').contains(ae))return;if(!$('dlg').open)render()
+  },function(){S.live=false})})}).catch(function(){S.live=false})}
+function fbOut(){try{if(_fbUnsub)_fbUnsub();if(window.firebase&&firebase.apps.length)firebase.auth().signOut()}catch(e){}S.live=false;try{localStorage.removeItem('ob_snap');localStorage.removeItem('ob_user')}catch(e){}}
+
 function doLogin(){
   $('lerr').textContent='';$('lbtn').disabled=true;
   call('login',$('em').value,$('pw').value).then(function(r){
     $('lbtn').disabled=false;
     if(!r.ok){$('lerr').textContent=r.msg;return}
     S.token=r.token;try{localStorage.setItem('ob_t',r.token);localStorage.setItem('ob_em',$('em').value.trim())}catch(e){}
-    start(r.user);
+    var _em=$('em').value.trim(),_pw=$('pw').value;start(r.user);fbLogin(_em,_pw).catch(function(){});
   }).catch(function(e){$('lbtn').disabled=false;$('lerr').textContent='حصلت مشكلة: '+(e.message||e)})
 }
 $('pw').addEventListener('keydown',function(e){if(e.key==='Enter')doLogin()});
 
-function logout(expired){if(!expired&&S.token){var t=S.token;call('logout',t).catch(function(){})}S.token=null;try{localStorage.removeItem('ob_t')}catch(e){}
+function logout(expired){if(!expired&&S.token){var t=S.token;call('logout',t).catch(function(){})}fbOut();S.token=null;try{localStorage.removeItem('ob_t')}catch(e){}
   $('app').classList.add('hidden');$('login').classList.remove('hidden');if(expired)$('lerr').textContent='الجلسة خلصت، ادخل تاني'}
 
 function start(u,d){
@@ -191,12 +214,13 @@ function start(u,d){
   try{var last=sessionStorage.getItem('ob_tab');if(last&&tabs.some(function(t){return t[0]===last}))S.tab=last}catch(e){}
   if(!S.tab||!tabs.some(function(t){return t[0]===S.tab}))S.tab=tabs[0][0];
   $('nav').innerHTML=tabs.map(function(t){return '<button data-t="'+t[0]+'" onclick="go(\''+t[0]+'\')">'+t[1]+'</button>'}).join('');
+  S.user=u;try{localStorage.setItem('ob_user',JSON.stringify(u))}catch(e){}fbWatch(u);
   if(d){S.data=d;$('who').textContent=d.user.name+' · '+d.user.role;render()}else refresh();
 }
 function go(t){S.tab=t;try{sessionStorage.setItem('ob_tab',t)}catch(e){}render()}
 var _busy=false;
 function refresh(silent){
-  if(_busy)return;_busy=true;
+  if(S.live||_busy)return;_busy=true;
   call('getData',S.token).then(function(d){_busy=false;S.data=d;$('who').textContent=d.user.name+' · '+d.user.role;
     var ae=document.activeElement;if(silent&&ae&&ae.tagName==='INPUT'&&$('main').contains(ae))return;render()})
     .catch(function(e){_busy=false;if(S.token&&!S.data)$('main').innerHTML='<div class="empty">مقدرتش أحمّل: '+esc(e.message||e)+'<br><button class="btn sm" style="margin-top:10px" onclick="refresh()">جرّب تاني</button></div>'})
@@ -235,6 +259,8 @@ function vHome(){
   html+='<div class="card issue"><div><div class="line">'+(line?esc(line):'مفيش إصدار مستني دلوقتي')+'</div>'+
     '<div class="sub">حالة الإصدار: '+esc(issueState||'—')+(pend.length?' · فيه '+pend.length+' أمر مستني التنفيذ':'')+'</div></div>'+
     '<div class="acts"><button class="btn gold" '+(line?'':'disabled')+' onclick="cmd(\'أصدر\',\'\')">أصدر</button>'+
+    '<button class="btn ghost" onclick="quick(\'ابحث سلة\')">ابحث سلة</button>'+
+    '<button class="btn ghost" onclick="quick(\'ابحث أمازون\')">ابحث أمازون</button>'+
     '<button class="btn ghost" onclick="exceptional()">إصدار استثنائي</button>'+
     '<button class="btn ghost" onclick="note()">ملاحظة لـ Claude</button></div></div>';
   html+='<h2>طلبات سلة</h2><div class="grid">'+
@@ -266,6 +292,7 @@ function vHome(){
 }
 function stat(n,l,c){return '<div class="card stat '+(c||'')+'"><div class="n">'+esc(n)+'</div><div class="l">'+esc(l)+'</div></div>'}
 
+function quick(type){toast('جاري…');call('sendCommand',S.token,type,'').then(function(r){toast(r&&r.fired?'بدأ البحث دلوقتي — النتيجة هتظهر خلال دقايق':'الأمر اتبعت — هيتنفذ في التشغيلة الجاية');refresh()}).catch(function(e){toast(e.message||e)})}
 function cmd(type,details){
   var txt={'أصدر':'هتبعت أمر الإصدار. Claude هيصدر البوليصات اللي في السطر.','اتأكد التحويل':'هتأكد إن تحويل الطلب '+details+' وصل، وClaude هيصدره.'}[type]||'تأكيد الأمر؟';
   confirmDlg(txt,function(){call('sendCommand',S.token,type,details).then(function(){toast('الأمر اتبعت');refresh()}).catch(function(e){toast(e.message||e)})})
@@ -457,6 +484,8 @@ function savePw(){call('changePassword',S.token,$('op').value,$('np').value).the
   /* فيه جلسة محفوظة: ماتظهرش شاشة الدخول خالص، اعرض اللوحة وهي بتحمّل */
   S.token=t;$('login').classList.add('hidden');$('app').classList.remove('hidden');
   $('main').innerHTML='<div class="loading">بحمّل...</div>';
+  var cu=null,cs=null;try{cu=JSON.parse(localStorage.getItem('ob_user')||'null');cs=localStorage.getItem('ob_snap')}catch(e){}
+  if(cu&&cs){try{var d0=JSON.parse(cs);d0.user=cu;start(cu,d0);call('getData',t).then(function(d){if(!S.live){S.data=d;render()}}).catch(function(){});return}catch(e){}}
   var tries=0;(function boot(){call('getData',t).then(function(d){start(d.user,d)}).catch(function(e){
     if(!S.token)return; /* الجلسة خلصت فعلاً — logout(true) اتنادت */
     if(++tries<4)setTimeout(boot,1500*tries);
